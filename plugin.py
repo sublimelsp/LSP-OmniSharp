@@ -24,14 +24,13 @@ from lsp_utils import select_platform_asset
 VERSION = "2.0.0"
 REPOSITORY = "OmniSharp/omnisharp-roslyn"
 ASSETS: PlatformAssets = {
-    "linux-arm64": "omnisharp-linux-arm64-net10.0.zip",
-    "linux-x32": "omnisharp-linux-x86.zip",
-    "linux-x64": "omnisharp-linux-x64-net10.0.zip",
-    "osx-arm64": "omnisharp-osx-arm64-net10.0.zip",
-    "osx-x64": "omnisharp-osx-x64-net10.0.zip",
-    "windows-arm64": "omnisharp-win-arm64-net10.0.zip",
-    "windows-x32": "omnisharp-win-x86-net10.0.zip",
-    "windows-x64": "omnisharp-win-x64-net10.0.zip",
+    "linux-arm64": "omnisharp-linux-arm64.zip",
+    "linux-x64": "omnisharp-linux-x64.zip",
+    "osx-arm64": "omnisharp-osx-arm64.zip",
+    "osx-x64": "omnisharp-osx-x64.zip",
+    "windows-arm64": "omnisharp-win-arm64.zip",
+    "windows-x32": "omnisharp-win-x86.zip",
+    "windows-x64": "omnisharp-win-x64.zip",
 }
 BINARY = "OmniSharp.exe" if sublime.platform() == "windows" else "OmniSharp"
 
