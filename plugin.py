@@ -21,7 +21,7 @@ from lsp_utils import InstallDirectory
 from lsp_utils import PlatformAssets
 from lsp_utils import select_platform_asset
 
-VERSION = "1.40.0"
+VERSION = "2.0.0"
 REPOSITORY = "OmniSharp/omnisharp-roslyn"
 ASSETS: PlatformAssets = {
     "linux-arm64": "omnisharp-linux-arm64-net10.0.zip",
