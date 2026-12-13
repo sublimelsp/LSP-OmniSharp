@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from enum import IntEnum
-from pathlib import Path
-from typing import cast
 from typing import TYPE_CHECKING
-import ctypes
 import os
+import re
 import shutil
 
 import sublime
@@ -13,66 +10,30 @@ import sublime
 if TYPE_CHECKING:
     from typing import Any
 
-from urllib.request import urlretrieve
-from zipfile import ZipFile
-
 from LSP.plugin import command_handler
 from LSP.plugin import LspPlugin
 from LSP.plugin import notification_handler
 from LSP.plugin import OnPreStartContext
 from LSP.plugin import Promise
 from LSP.plugin import range_to_region
+from lsp_utils import download_and_extract_github_asset
+from lsp_utils import InstallDirectory
+from lsp_utils import PlatformAssets
+from lsp_utils import select_platform_asset
 
 VERSION = "1.40.0"
-URL = "https://github.com/OmniSharp/omnisharp-roslyn/releases/download/v{}/omnisharp-{}.zip"
-
-
-class ImageFileMachine(IntEnum):
-    IMAGE_FILE_MACHINE_AMD64 = 0x8664
-    IMAGE_FILE_MACHINE_ARM64 = 0xAA64
-    IMAGE_FILE_MACHINE_I386 = 0x014C
-    IMAGE_FILE_MACHINE_UNKNOWN = 0x0000
-
-MACHINE_NAMES: dict[ImageFileMachine, str] = {
-    ImageFileMachine.IMAGE_FILE_MACHINE_AMD64: "x64",
-    ImageFileMachine.IMAGE_FILE_MACHINE_ARM64: "arm64",
-    ImageFileMachine.IMAGE_FILE_MACHINE_I386: "x32",
-    ImageFileMachine.IMAGE_FILE_MACHINE_UNKNOWN: "x64",
+REPOSITORY = "OmniSharp/omnisharp-roslyn"
+ASSETS: PlatformAssets = {
+    "linux-arm64": "omnisharp-linux-arm64-net10.0.zip",
+    "linux-x32": "omnisharp-linux-x86.zip",
+    "linux-x64": "omnisharp-linux-x64-net10.0.zip",
+    "osx-arm64": "omnisharp-osx-arm64-net10.0.zip",
+    "osx-x64": "omnisharp-osx-x64-net10.0.zip",
+    "windows-arm64": "omnisharp-win-arm64-net10.0.zip",
+    "windows-x32": "omnisharp-win-x86-net10.0.zip",
+    "windows-x64": "omnisharp-win-x64-net10.0.zip",
 }
-
-
-def get_host_arch() -> str:
-    if sublime.platform() == "windows":
-        kernel32 = ctypes.windll.kernel32
-        c_ushort_p = ctypes.POINTER(ctypes.c_ushort)
-        kernel32.IsWow64Process2.argtypes = (ctypes.c_void_p, c_ushort_p, c_ushort_p)
-        process_machine = ctypes.c_ushort(0)
-        native_machine  = ctypes.c_ushort(0)
-        success = kernel32.IsWow64Process2(
-            kernel32.GetCurrentProcess(), ctypes.byref(process_machine), ctypes.byref(native_machine))
-        if success:
-            return MACHINE_NAMES[cast(ImageFileMachine, native_machine.value)]
-    return sublime.arch()
-
-
-def _platform_str() -> str:
-    return {
-        "osx": {
-            "arm64": "osx-arm64-net10.0",
-            "x64": "osx-x64-net10.0",
-            "x32": "osx",
-        },
-        "linux": {
-            "arm64": "linux-arm64-net10.0",
-            "x64": "linux-x64-net10.0",
-            "x32": "linux-x86",
-        },
-        "windows": {
-            "arm64": "win-arm64-net10.0",
-            "x64": "win-x64-net10.0",
-            "x32": "win-x86-net10.0",
-        }
-    }[sublime.platform()][get_host_arch()]
+BINARY = "OmniSharp.exe" if sublime.platform() == "windows" else "OmniSharp"
 
 
 def _dotnet_root() -> str | None:
@@ -87,56 +48,44 @@ def _dotnet_root() -> str | None:
 class OmniSharp(LspPlugin):
     @classmethod
     def on_pre_start_async(cls, context: OnPreStartContext) -> None:
-        if cls.needs_update_or_installation():
-            cls.install_or_update()
+        asset = select_platform_asset(ASSETS)
+        install_dir = InstallDirectory(cls.plugin_storage_path, "server", VERSION, asset)
+        server_dir = install_dir.install(
+            lambda path: download_and_extract_github_asset(
+                REPOSITORY, f"v{VERSION}", asset, path, executables=[BINARY]
+            )
+        )
+        cls.remove_legacy_installation()
         context.variables.update({
             'host_pid': str(os.getpid()),
-            'server_binary_path': str(cls.binary_path()),
+            'server_binary_path': str(server_dir / BINARY),
         })
         if dotnet_root := _dotnet_root():
             context.configuration.env.setdefault("DOTNET_ROOT", dotnet_root)
 
     @classmethod
-    def installed_version_str(cls) -> str:
-        with open(cls.plugin_storage_path / "VERSION", "r") as f:
-            version = f.readline().strip()
-            return version
-
-    @classmethod
-    def binary_path(cls) -> Path:
-        if sublime.platform() == "windows":
-            return cls.plugin_storage_path / "OmniSharp.exe"
-        else:
-            return cls.plugin_storage_path / "OmniSharp"
-
-    @classmethod
-    def needs_update_or_installation(cls) -> bool:
-        try:
-            if VERSION == cls.installed_version_str():
-                return False
-        except Exception:
-            pass
-        return True
-
-    @classmethod
-    def install_or_update(cls) -> None:
-        basedir = cls.plugin_storage_path
-        shutil.rmtree(basedir, ignore_errors=True)
-        basedir.mkdir(parents=True, exist_ok=True)
-        zipfile = basedir / "omnisharp.zip"
-        try:
-            version = VERSION
-            urlretrieve(URL.format(version, _platform_str()), zipfile)
-            with ZipFile(zipfile, "r") as f:
-                f.extractall(basedir)
-            zipfile.unlink()
-            if sublime.platform() != "windows":
-                cls.binary_path().chmod(0o744)
-            with open(basedir / "VERSION", "w") as fp:
-                fp.write(version)
-        except Exception:
-            shutil.rmtree(basedir, ignore_errors=True)
-            raise
+    def remove_legacy_installation(cls) -> None:
+        """Remove the server that previous releases extracted directly into the package storage."""
+        storage_path = cls.plugin_storage_path
+        version_file = storage_path / "VERSION"
+        if not version_file.is_file():
+            return
+        install_dir_pattern = re.compile(r"server-[0-9a-f]{8}")
+        removed_all = True
+        for path in storage_path.iterdir():
+            if path == version_file or install_dir_pattern.fullmatch(path.name):
+                continue
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            except OSError:
+                removed_all = False
+        # The VERSION file goes last, so that files still locked by a running server (on Windows) are retried on the
+        # next start.
+        if removed_all:
+            version_file.unlink()
 
     # -- commands from the server that should be handled client-side ----------
 
